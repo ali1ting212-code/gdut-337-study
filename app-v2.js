@@ -162,7 +162,7 @@ function openQuestion(id,queue,mode){
     if(choice){const selected=$('input[name="choice"]:checked');if(!selected){$('.choice-options').focus();return}selectedIndex=Number(selected.value);answer=q.options[selectedIndex];score=selectedIndex===q.correctIndex?100:0;earned=score?2:0;details=[{label:q.options[q.correctIndex],hit:score===100,marks:2}]}
     else{answer=$('#answerInput').value.trim();if(!answer&&!(photoDrafts.get(id)?.length)){$('#answerInput').focus();return}if(answer){grade=scoreText(q,answer);({score,earned,details}=grade)}else{answer='[手写照片]';score=null;earned=null;gradingMode='self';details=q.points.map(([label],i)=>({label,marks:rubricMarks(q,i),hit:false}))}}
     const photoIds=[];try{for(const photo of photoDrafts.get(id)??[])photoIds.push(await PhotoStore.put(photo.blob))}catch(error){alert(`手写照片保存失败：${error.message}`);return}
-    const record={qid:id,day:todayKey(),at:new Date().toISOString(),answer,score,earned,maxScore:marksFor(q),details,reference:q.answer,source:q.source,session:activeMode,gradingMode,photoIds,...(grade?{gradingVersion:2,length:grade.length,lengthTarget:grade.lengthTarget,lengthCap:grade.lengthCap,rawEarned:grade.rawEarned}:{}),...(activeMode==='exam'?{paper:paperKey()}:{}),...(choice?{selectedIndex}:{})};
+    const record={qid:id,day:todayKey(),at:new Date().toISOString(),answer,score,earned,maxScore:marksFor(q),details,reference:q.answer,source:q.source,session:activeMode,gradingMode,photoIds,...(grade?{gradingVersion:3,length:grade.length,lengthTarget:grade.lengthTarget,lengthCap:grade.lengthCap,rawEarned:grade.rawEarned}:{}),...(activeMode==='exam'?{paper:paperKey()}:{}),...(choice?{selectedIndex}:{})};
     for(const photo of photoDrafts.get(id)??[])URL.revokeObjectURL(photo.url);photoDrafts.delete(id);drafts.delete(id);
     records.push(record);saveRecords();showFeedback(q,record);renderToday();renderExam();renderBank();$('#feedback').scrollIntoView({behavior:'smooth',block:'start'});
   };
@@ -192,9 +192,9 @@ function regradeLegacyRecords(){
   let changed=false;
   for(const r of records){
     const q=questionById(r.qid);
-    if(!q||q.type==='选择题'||r.gradingMode!=='automatic'||r.gradingVersion===2||!r.answer)continue;
+    if(!q||q.type==='选择题'||r.gradingMode!=='automatic'||r.gradingVersion===3||!r.answer)continue;
     const old=r.earned??Math.round((r.score??0)*marksFor(q)/100),grade=scoreText(q,r.answer);
-    r.previousEarned=old;r.score=grade.score;r.earned=grade.earned;r.details=grade.details;r.gradingVersion=2;r.length=grade.length;r.lengthTarget=grade.lengthTarget;r.lengthCap=grade.lengthCap;r.rawEarned=grade.rawEarned;changed=true;
+    r.previousEarned=old;r.score=grade.score;r.earned=grade.earned;r.details=grade.details;r.gradingVersion=3;r.length=grade.length;r.lengthTarget=grade.lengthTarget;r.lengthCap=grade.lengthCap;r.rawEarned=grade.rawEarned;changed=true;
   }
   if(changed)saveRecords();
 }
