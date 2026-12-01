@@ -126,6 +126,31 @@ function scoreText(q,answer){
   const earned=Math.min(raw,lengthCap);
   return{score:Math.round(earned/max*100),earned,details,rawEarned:raw,length,lengthTarget:target,lengthCap};
 }
+// 总分按整段理解估算；分点分数按要点相关度分配，合计与总分一致。
+function pointBreakdown(q,answer,totalEarned){
+  const checked=scoreText(q,answer).details;
+  const compact=String(answer).toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
+  const signals=checked.map((item,i)=>{
+    const terms=[q.points[i][0],...q.points[i][1]].map(x=>String(x).toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'')).filter(x=>x.length>=2);
+    return Math.max(item.earned/item.marks,terms.some(term=>compact.includes(term)) ? .7 : 0);
+  });
+  const caps=checked.map(item=>item.marks*2),units=checked.map(()=>0);
+  const weights=checked.map((item,i)=>item.marks*(.35+.65*signals[i]));
+  for(let left=Math.min(Math.round(totalEarned*2),caps.reduce((n,x)=>n+x,0));left>0;left--){
+    let best=-1,priority=-1;
+    for(let i=0;i<units.length;i++)if(units[i]<caps[i]){
+      const value=weights[i]/(units[i]+1);
+      if(value>priority){priority=value;best=i}
+    }
+    if(best<0)break;
+    units[best]++;
+  }
+  return checked.map((item,i)=>{
+    const pointEarned=units[i]/2,ratio=pointEarned/item.marks;
+    const reason=signals[i]>=.75?'已涉及这一要点；可继续核对表述是否准确。':signals[i]>=.3?'涉及部分内容，建议把原因、特点或影响说清楚。':pointEarned?'系统未找到明确对应句；此分数按整段表现分配，建议补充这一点。':'未找到明确对应内容，建议补充这一点。';
+    return{...item,earned:pointEarned,hit:pointEarned>0,status:ratio>=.75?'full':pointEarned?'partial':'miss',reason};
+  });
+}
 // 本地宽松估分：衡量整段内容与参考答案的主题接近度，不按单个词逐点扣分。
 function scoreHolistic(q,answer){
   const rewrite=s=>String(s).toLowerCase().replace(/外形|形状/g,'形式').replace(/用途|用处|效用/g,'功能').replace(/花纹|纹饰/g,'装饰').replace(/去掉|删去|剔除/g,'减少').replace(/受众|消费者/g,'用户').replace(/[\s\p{P}\p{S}]/gu,'');
@@ -150,7 +175,7 @@ function scoreHolistic(q,answer){
   if(student===reference)percent=100;
   percent=Math.max(0,Math.min(100,percent));
   const earned=Math.round(max*percent/100*2)/2;
-  const details=q.points.map(([label],i)=>({label,marks:rubricMarks(q,i),hit:concepts[i].some(term=>student.includes(term)),status:'holistic',reason:'整体理解请对照范文自行核对'}));
+  const details=pointBreakdown(q,answer,earned);
   return{score:Math.round(earned/max*100),earned,details,length,lengthTarget:target,lengthCap:max,rawEarned:earned,holistic:true,relevance,similarity};
 }
 function comprehensiveEstimate(){
@@ -268,9 +293,10 @@ function regradeLegacyRecords(){
 function showFeedback(q,r){
   const choice=q.type==='选择题',pending=r.score===null,missing=r.details.filter(x=>!x.hit).map(x=>x.label);
   const partial=choice||pending?[]:r.details.filter(x=>x.status==='partial');
+  const pointDetails=!choice&&!pending&&r.holistic?(r.details.every(x=>Number.isFinite(x.earned))?r.details:pointBreakdown(q,r.answer,awarded(r,q))):[];
   const summary=pending?'这条旧照片记录保留，但没有文字答案，系统无法评分。':choice?(r.score?'回答正确。继续保持。':'回答错误。看完解析，再试一次。'):r.gradingMode==='self-reviewed'?'这是旧版手动分数，保留在历史中，但不计入系统综合预估。':r.holistic?'系统结合主题相关性、论述展开和明显矛盾给出估分；请继续核对史实与论证。':r.score>=85?'核心要点较完整，检查事实准确性和论证。':'当前答案还不足以支撑高分，先补内容再练表达。';
   const advice=pending?'点击“遮住答案，再答一次”，把手写内容转录到文字框后由系统评分。':choice?(r.score?'记住正确选项所对应的概念，并想想其余选项为什么不符。':`正确答案是 ${escapeHtml(q.options[q.correctIndex])}。${escapeHtml(q.explanation)}`):r.holistic?'检查是否直接回应题目、解释是否充分、案例和结论是否连贯。自动估分无法可靠判断所有史实与隐含语义，请把它作为练习反馈。':`${missing.length?`优先补上 ${escapeHtml(missing.slice(0,3).join('、'))}。`:''}${partial.length?`再展开 ${escapeHtml(partial.slice(0,2).map(x=>x.label).join('、'))}。`:''}${r.lengthCap<marksFor(q)?`当前约 ${r.length} 字，建议写到约 ${r.lengthTarget} 字；简短作答的估分会封顶。`:''}下面给出可直接借鉴的补写句，请用自己的话重写。`;
-  const teacherNotes=!choice&&!pending&&r.gradingMode==='automatic'&&!r.holistic?`<div class="feedback-block teacher-notes"><h3>逐点评语 <small>旧评分记录</small></h3><ol>${r.details.map(x=>`<li class="${x.status|| (x.hit?'full':'miss')}"><strong>${escapeHtml(x.label)} · ${x.earned??(x.hit?x.marks:0)}/${x.marks} 分</strong><span>${escapeHtml(x.reason||'请对照原书核实')}</span></li>`).join('')}</ol></div>`:'';
+  const teacherNotes=!choice&&!pending&&r.gradingMode==='automatic'?r.holistic?`<div class="feedback-block teacher-notes"><h3>分点得分 <small>系统估分，合计 ${awarded(r,q)} / ${marksFor(q)} 分</small></h3><ol>${pointDetails.map(x=>`<li class="${x.status}"><strong>${escapeHtml(x.label)} · ${x.earned}/${x.marks} 分</strong><span>${escapeHtml(x.reason)}</span></li>`).join('')}</ol><p>分点分数结合整段表现分配，供修改答案时定位内容；总分仍按整体理解估算。</p></div>`:`<div class="feedback-block teacher-notes"><h3>逐点评语 <small>旧评分记录</small></h3><ol>${r.details.map(x=>`<li class="${x.status|| (x.hit?'full':'miss')}"><strong>${escapeHtml(x.label)} · ${x.earned??(x.hit?x.marks:0)}/${x.marks} 分</strong><span>${escapeHtml(x.reason||'请对照原书核实')}</span></li>`).join('')}</ol></div>`:'';
   const answerPanel=choice?`<div class="feedback-block reference"><h3>完整答案与解析</h3><p>${escapeHtml(q.answer)}</p><span>来源：${sourceMarkup(q)}</span></div>`:`<div class="framework"><strong>动笔顺序</strong><p>${answerFramework(q)}</p></div><div class="answer-compare"><div class="feedback-block reference model-answer"><h3>参考范文 <small>按自然段阅读，也可照结构仿写</small></h3>${referenceParagraphs(q)}<span>备考示范，非官方标准答案 · 依据：${sourceMarkup(q)}</span></div><div class="feedback-block memory-points"><h3>${r.holistic||pending?'参考答题线索':'背诵提纲与模拟分值'}</h3><ol>${q.points.map(([label],i)=>`<li>${escapeHtml(label)} ${r.holistic||pending?'':`<b>${rubricMarks(q,i)} 分</b>`}</li>`).join('')}</ol></div></div>`;
   const scoredPoints=pending?'':choice?'':r.holistic?'':`<div class="points">${r.details.map((x,i)=>`<div class="point ${x.status==='full'?'hit':x.status==='partial'?'partial':'miss'}"><span>${x.status==='full'?'✓':x.status==='partial'?'△':'＋'}</span>${escapeHtml(x.label)} <b>${x.earned??(x.hit?rubricMarks(q,i):0)}/${rubricMarks(q,i)} 分</b></div>`).join('')}</div>`;
   $('#feedback').innerHTML=`<div class="feedback"><div class="feedback-head"><div><span>${pending?'旧照片记录 · 未评分':choice?'单选题结果':r.gradingMode==='self-reviewed'?'旧版手动分数':'系统文字估分'}</span><strong>${pending?'—':awarded(r,q)}<small> / ${marksFor(q)} 分</small></strong><em>${pending?'需转录文字才能评分':choice?'客观题判分':r.gradingMode==='self-reviewed'?'不计入综合预估':'仅供练习参考'}</em>${Number.isFinite(r.durationMs)?`<em>本题用时 ${formatDuration(r.durationMs)}</em>`:''}</div><p>${summary}</p></div>${photoMarkup(r)}${scoredPoints}${teacherNotes}<div class="feedback-block revision-panel"><h3>${choice?'题目解析':pending?'如何获得系统评分':'这次具体怎么改'}</h3><p>${advice}</p>${r.holistic?'':revisionSuggestions(q,r)}</div>${answerPanel}<div class="memory"><strong>记忆钩子</strong><p>${escapeHtml(q.tip)}</p></div><div class="after-answer"><button class="quiet" id="retryBtn">遮住答案，再答一次</button>${studyNav()}</div></div>`;
