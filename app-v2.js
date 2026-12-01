@@ -1,5 +1,7 @@
 ﻿const HISTORY_KEY='study337.history.v1';
 const $=selector=>document.querySelector(selector);
+const DRAFT_KEY='study337.drafts.v1';
+const TIMER_KEY='study337.timers.v1';
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const todayKey=()=>{const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());const get=type=>parts.find(p=>p.type===type).value;return `${get('year')}-${get('month')}-${get('day')}`};
 const previousDay=day=>{const [year,month,date]=day.split('-').map(Number);return new Date(Date.UTC(year,month-1,date-1)).toISOString().slice(0,10)};
@@ -17,7 +19,19 @@ let records=[];try{records=JSON.parse(localStorage.getItem(HISTORY_KEY)||'[]')}c
 let todayFilter='全部',todayStatus='未答',bankFilter='全部',bankArea='全部';
 let studyQueue=[],studyIndex=0;
 let activeMode='today';
-const drafts=new Map();
+let savedDrafts={};try{savedDrafts=JSON.parse(localStorage.getItem(DRAFT_KEY)||'{}')}catch{}
+const drafts=new Map(Object.entries(savedDrafts).map(([id,value])=>[Number(id),value]));
+const saveDrafts=()=>localStorage.setItem(DRAFT_KEY,JSON.stringify(Object.fromEntries(drafts)));
+let timers={};try{timers=JSON.parse(localStorage.getItem(TIMER_KEY)||'{}')}catch{}
+for(const timer of Object.values(timers))if(timer&&typeof timer==='object')delete timer.runningSince;
+const timerKey=(id,mode=activeMode)=>`${todayKey()}:${mode}:${id}`;
+const saveTimers=()=>localStorage.setItem(TIMER_KEY,JSON.stringify(timers));
+const currentTimer=(id,mode=activeMode)=>timers[timerKey(id,mode)];
+function startTimer(id,mode=activeMode){const key=timerKey(id,mode);if(!timers[key])timers[key]={elapsedMs:0,startedAt:new Date().toISOString()};if(!timers[key].runningSince)timers[key].runningSince=Date.now();saveTimers()}
+function pauseTimer(id,mode=activeMode){const timer=currentTimer(id,mode);if(!timer?.runningSince)return;timer.elapsedMs+=Math.max(0,Date.now()-timer.runningSince);delete timer.runningSince;saveTimers()}
+function elapsedTimer(id,mode=activeMode){const timer=currentTimer(id,mode);return timer?timer.elapsedMs+(timer.runningSince?Math.max(0,Date.now()-timer.runningSince):0):0}
+function finishTimer(id,mode=activeMode){pauseTimer(id,mode);const key=timerKey(id,mode),timer=timers[key],result={startedAt:timer?.startedAt??new Date().toISOString(),durationMs:timer?.elapsedMs??0};delete timers[key];saveTimers();return result}
+const formatDuration=ms=>{const total=Math.floor(Math.max(0,ms)/1000),h=Math.floor(total/3600),m=Math.floor(total%3600/60),s=total%60;return h?`${h}小时${String(m).padStart(2,'0')}分${String(s).padStart(2,'0')}秒`:`${m}分${String(s).padStart(2,'0')}秒`};
 const photoDrafts=new Map();
 const saveRecords=()=>localStorage.setItem(HISTORY_KEY,JSON.stringify(records));
 const photoIdsOf=r=>Array.isArray(r.photoIds)?r.photoIds:[];
@@ -40,6 +54,7 @@ function examQuestions(){
   const key=`study337.exam.v3.${todayKey()}`;
   let planned;try{planned=JSON.parse(localStorage.getItem(key)||'null')}catch{}
   if(Array.isArray(planned)&&planned.length===23){const saved=planned.map(questionById).filter(Boolean);if(saved.length===23)return saved}
+  for(const version of ['v2']){try{const old=JSON.parse(localStorage.getItem(`study337.exam.${version}.${todayKey()}`)||'null');if(Array.isArray(old)&&old.length===23){const saved=old.map(questionById).filter(Boolean);if(saved.length===23){localStorage.setItem(key,JSON.stringify(old));return saved}}}catch{}}
   const mix={
     '选择题':{'设计史':5,'交互设计':3,'设计方法':1,'产品设计':1},
     '名词解释':{'设计史':3,'交互设计':2,'设计方法':1},
@@ -56,6 +71,7 @@ function dailyQuestions(){
   const day=todayKey(),key=`study337.plan.v4.${day}`;
   let planned;try{planned=JSON.parse(localStorage.getItem(key)||'null')}catch{}
   if(Array.isArray(planned)&&planned.length===20){const saved=planned.map(questionById).filter(Boolean);if(saved.length===20)return saved}
+  for(const version of ['v3','v2']){try{const old=JSON.parse(localStorage.getItem(`study337.plan.${version}.${day}`)||'null');if(Array.isArray(old)&&old.length===20){const saved=old.map(questionById).filter(Boolean);if(saved.length===20){localStorage.setItem(key,JSON.stringify(old));return saved}}}catch{}}
   const quotas={'选择题':8,'名词解释':4,'简答':5,'论述':2,'案例应用':1};
   const interaction={'选择题':3,'名词解释':1,'简答':2,'论述':1,'案例应用':0};
   const yesterday=previousDay(day);
@@ -110,6 +126,35 @@ function scoreText(q,answer){
   const earned=Math.min(raw,lengthCap);
   return{score:Math.round(earned/max*100),earned,details,rawEarned:raw,length,lengthTarget:target,lengthCap};
 }
+// 本地宽松估分：衡量整段内容与参考答案的主题接近度，不按单个词逐点扣分。
+function scoreHolistic(q,answer){
+  const rewrite=s=>String(s).toLowerCase().replace(/外形|形状/g,'形式').replace(/用途|用处|效用/g,'功能').replace(/花纹|纹饰/g,'装饰').replace(/去掉|删去|剔除/g,'减少').replace(/受众|消费者/g,'用户').replace(/[\s\p{P}\p{S}]/gu,'');
+  const student=rewrite(answer),reference=rewrite(q.answer),length=countTyped(answer),max=marksFor(q);
+  const grams=s=>new Set([...s].slice(0,-1).map((c,i)=>c+s[i+1]).filter(x=>x.length===2));
+  const sg=grams(student),rg=grams(reference),overlap=[...sg].filter(x=>rg.has(x)).length;
+  const similarity=sg.size?overlap/Math.min(sg.size,rg.size):0;
+  const concepts=q.points.map(([label,alts])=>[label,...alts].map(rewrite).filter(x=>x.length>=2));
+  const related=concepts.filter(group=>group.some(term=>student.includes(term)||term.length>=4&&[...grams(term)].filter(x=>sg.has(x)).length>=2)).length;
+  const relevance=concepts.length?related/concepts.length:0;
+  const target={'名词解释':35,'简答':80,'论述':200,'案例应用':180}[q.type]??80;
+  const development=Math.min(1,length/target);
+  let percent=Math.round((12+54*relevance+34*Math.min(1,similarity*2.5))*(.38+.62*development));
+  if(relevance===0&&similarity<.12)percent=Math.min(percent,20);
+  if(student===reference)percent=100;
+  percent=Math.max(0,Math.min(100,percent));
+  const earned=Math.round(max*percent/100*2)/2;
+  const details=q.points.map(([label],i)=>({label,marks:rubricMarks(q,i),hit:concepts[i].some(term=>student.includes(term)),status:'holistic',reason:'整体理解请对照范文自行核对'}));
+  return{score:Math.round(earned/max*100),earned,details,length,lengthTarget:target,lengthCap:max,rawEarned:earned,holistic:true,relevance,similarity};
+}
+function comprehensiveEstimate(){
+  const latestByQuestion=new Map();for(const r of records)if(Number.isFinite(r.score)&&questionById(r.qid))latestByQuestion.set(r.qid,r);
+  const weights={'选择题':20,'名词解释':30,'简答':50,'论述':50},samples={};
+  for(const type of Object.keys(weights))samples[type]=[...latestByQuestion.values()].filter(r=>questionById(r.qid).type===type).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,30);
+  const ready=Object.values(samples).every(group=>group.length>0);
+  const score=ready?Math.round(Object.entries(weights).reduce((sum,[type,weight])=>{const group=samples[type],total=group.reduce((n,r,i)=>n+r.score/(1+i*.06),0),denom=group.reduce((n,_,i)=>n+1/(1+i*.06),0);return sum+weight*total/denom/100},0)):null;
+  const count=Object.values(samples).reduce((n,group)=>n+group.length,0);
+  return{score,samples,count};
+}
 function questionCard(q,i,mode){
   const r=mode==='bank'?latestEver(q.id):mode==='exam'?examLatest(q.id):latest(q.id);return `<article class="question ${r?'done':''}"><div class="q-main"><div class="q-index">${String(i+1).padStart(2,'0')}</div><div class="q-content"><div class="tags"><span>${escapeHtml(q.type)}</span><span>${escapeHtml(q.area)}</span><span class="marks-tag">${marksFor(q)} 分</span>${r?`<span class="result-tag">✓ 已答 · ${r.score===null?'待自评':`${awarded(r,q)}/${marksFor(q)} 分`}</span>`:''}</div><h3>${escapeHtml(q.title)}</h3><p>依据：${sourceMarkup(q)}</p></div></div><button class="primary" data-open="${q.id}">${r?'查看 / 重答':'开始作答'}</button></article>`
 }
@@ -133,6 +178,7 @@ function renderExam(){
   const qs=examQuestions(),done=qs.map(q=>({q,r:examLatest(q.id)})).filter(x=>x.r),earned=done.reduce((n,{q,r})=>n+(awarded(r,q)??0),0);
   $('#examDone').textContent=`${done.length} / 23 题`;
   $('#examScore').textContent=`${earned} / 150 分`;
+  $('#examTime').textContent=formatDuration(done.reduce((n,{r})=>n+(r.durationMs??0),0));
   $('#examQuestionMap').innerHTML=`<div class="map-label"><strong>模拟卷答题卡</strong><span>依照你提供的 2024 配分图；绿色已答，可点编号回看。</span></div><div class="map-grid">${qs.map((q,i)=>{const r=examLatest(q.id);return `<button class="map-cell ${r?'answered':''}" data-exam-jump="${q.id}" aria-label="第 ${i+1} 题，${q.type} ${marksFor(q)} 分，${r?'已答':'未答'}">${r?'✓':String(i+1).padStart(2,'0')}</button>`}).join('')}</div>`;
   $('#examQuestionMap').querySelectorAll('[data-exam-jump]').forEach(button=>button.onclick=()=>openQuestion(Number(button.dataset.examJump),qs.map(q=>q.id),'exam'));
   const groups=[['选择题',10,20],['名词解释',6,30],['简答',5,50],['论述',2,50]];
@@ -155,25 +201,29 @@ function nextStudyIndex(direction){for(let i=studyIndex+direction;i>=0&&i<studyQ
 function studyNav(){return `<div class="study-nav"><button type="button" class="quiet" data-move="-1" ${nextStudyIndex(-1)<0?'disabled':''}>上一题</button><span>${studyIndex+1} / ${studyQueue.length}</span><button type="button" class="primary" data-move="1" ${nextStudyIndex(1)<0?'disabled':''}>下一道未答</button></div>`}
 function bindStudyNav(){document.querySelectorAll('#answerDialog [data-move]').forEach(button=>button.onclick=()=>{const next=nextStudyIndex(Number(button.dataset.move));if(next>=0)openQuestion(studyQueue[next])})}
 function simpleHint(q){if(q.type!=='选择题')return q.tip;if(/谁|哪位|设计者|人物/.test(q.title))return '先想相关运动或流派，再想它的代表人物。';if(/年份|哪年|时期/.test(q.title))return '先放回设计史时间线，再判断前后顺序。';return '先抓住题干中的核心概念，再排除与该概念目标或特征相反的选项。'}
+let activeTimerQuestion=null,activeTimerMode=null;
 function openQuestion(id,queue,mode){
+  if(activeTimerQuestion!==null)pauseTimer(activeTimerQuestion,activeTimerMode);
   if(mode)activeMode=mode;
   if(queue){studyQueue=[...queue];studyIndex=studyQueue.indexOf(id)}else studyIndex=studyQueue.indexOf(id);
   if(studyIndex<0){studyQueue=[id];studyIndex=0}
   const q=questionById(id),previous=activeMode==='exam'?examLatest(id):activeMode==='bank'?latestEver(id):latest(id),choice=q.type==='选择题';
   const draft=drafts.get(id),input=choice?`<fieldset class="choice-options" tabindex="-1"><legend>选择一个答案</legend>${q.options.map((option,i)=>`<label class="choice-option"><input type="radio" name="choice" value="${i}" ${draft===i?'checked':''}><span class="option-letter">${'ABCD'[i]}</span><span>${escapeHtml(option)}</span></label>`).join('')}</fieldset>`:`<label class="answer-label" for="answerInput">文字作答（可留空，改用手写照片）</label><textarea id="answerInput" rows="8" placeholder="先独立回忆，再提交。可以按“定义—要点—案例/意义”组织答案。">${escapeHtml(draft??(previous?.gradingMode==='self'?'':previous?.answer)??'')}</textarea><div class="char-count" id="charCount" aria-live="polite"></div>`;
   const photoPanel=choice?'':`<div class="photo-panel"><div><strong>手写作答</strong><p>先在纸上写，再用手机拍照。可连续添加多页；只上传照片时，对照答案自评。</p></div><label class="photo-upload" for="photoInput">拍照或选照片</label><input id="photoInput" type="file" accept="image/*" capture="environment" hidden><div id="photoDraftList" class="draft-photo-list"></div></div>`;
-  $('#dialogContent').innerHTML=`<div class="dialog-top"><span class="eyebrow">${escapeHtml(q.type)} · ${escapeHtml(q.area)} · ${marksFor(q)} 分</span><h2>${escapeHtml(q.title)}</h2><p>资料依据：${sourceMarkup(q)}</p></div>${studyNav()}<div class="hint-box"><button type="button" id="hintButton">确实想不起来？查看一点提示</button><p id="hintText" hidden></p></div>${input}${photoPanel}<div class="dialog-actions"><span>${choice?'先独立判断，再提交查看解析':'文字或手写照片均可提交'}</span><button class="primary" id="submitAnswer">${choice?'提交并批改':'提交并核对'}</button></div><div id="feedback"></div>`;
+  $('#dialogContent').innerHTML=`<div class="dialog-top"><span class="eyebrow">${escapeHtml(q.type)} · ${escapeHtml(q.area)} · ${marksFor(q)} 分</span><h2>${escapeHtml(q.title)}</h2><p>资料依据：${sourceMarkup(q)}</p></div>${studyNav()}<div class="question-timer" id="questionTimer" aria-live="off">答题计时 0分00秒</div><div class="hint-box"><button type="button" id="hintButton">确实想不起来？查看一点提示</button><p id="hintText" hidden></p></div>${input}${photoPanel}<div class="dialog-actions"><span>${choice?'先独立判断，再提交查看解析':'文字或手写照片均可提交'}</span><button class="primary" id="submitAnswer">${choice?'提交并批改':'提交并核对'}</button></div><div id="feedback"></div>`;
   const dialog=$('#answerDialog');if(!dialog.open)dialog.showModal();dialog.scrollTop=0;bindStudyNav();
+  activeTimerQuestion=id;activeTimerMode=activeMode;startTimer(id,activeMode);$('#questionTimer').textContent=`答题计时 ${formatDuration(elapsedTimer(id,activeMode))} · 关闭或切走页面会暂停`;
   let hintStep=0;$('#hintButton').onclick=()=>{hintStep++;if(hintStep===1){$('#hintButton').textContent='再点一次确认显示提示';$('#hintText').hidden=false;$('#hintText').textContent='先尝试写下或默念一个要点。需要时再点一次。'}else{$('#hintButton').hidden=true;$('#hintText').textContent=simpleHint(q)}};
-  if(choice){document.querySelectorAll('input[name="choice"]').forEach(radio=>radio.onchange=()=>drafts.set(id,Number(radio.value)))}
-  else{const update=()=>{drafts.set(id,$('#answerInput').value);$('#charCount').textContent=`已输入 ${countTyped($('#answerInput').value)} 字（不含空格，含标点）`};$('#answerInput').addEventListener('input',update);update();renderDraftPhotos(id);$('#photoInput').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;try{const blob=await PhotoStore.compress(file),items=photoDrafts.get(id)??[];items.push({blob,url:URL.createObjectURL(blob)});photoDrafts.set(id,items);renderDraftPhotos(id)}catch(error){alert(error.message)}event.target.value=''}}
+  if(choice){document.querySelectorAll('input[name="choice"]').forEach(radio=>radio.onchange=()=>{drafts.set(id,Number(radio.value));saveDrafts()})}
+  else{const update=()=>{drafts.set(id,$('#answerInput').value);saveDrafts();$('#charCount').textContent=`已输入 ${countTyped($('#answerInput').value)} 字（不含空格，含标点）`};$('#answerInput').addEventListener('input',update);update();renderDraftPhotos(id);$('#photoInput').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;try{const blob=await PhotoStore.compress(file),items=photoDrafts.get(id)??[];items.push({blob,url:URL.createObjectURL(blob)});photoDrafts.set(id,items);renderDraftPhotos(id)}catch(error){alert(error.message)}event.target.value=''}}
   $('#submitAnswer').onclick=async()=>{
     let answer,score,earned,details,selectedIndex,grade,gradingMode='automatic';
     if(choice){const selected=$('input[name="choice"]:checked');if(!selected){$('.choice-options').focus();return}selectedIndex=Number(selected.value);answer=q.options[selectedIndex];score=selectedIndex===q.correctIndex?100:0;earned=score?2:0;details=[{label:q.options[q.correctIndex],hit:score===100,marks:2}]}
-    else{answer=$('#answerInput').value.trim();if(!answer&&!(photoDrafts.get(id)?.length)){$('#answerInput').focus();return}if(answer){grade=scoreText(q,answer);({score,earned,details}=grade)}else{answer='[手写照片]';score=null;earned=null;gradingMode='self';details=q.points.map(([label],i)=>({label,marks:rubricMarks(q,i),hit:false}))}}
+    else{answer=$('#answerInput').value.trim();if(!answer&&!(photoDrafts.get(id)?.length)){$('#answerInput').focus();return}if(answer){grade=scoreHolistic(q,answer);({score,earned,details}=grade)}else{answer='[手写照片]';score=null;earned=null;gradingMode='self';details=q.points.map(([label],i)=>({label,marks:rubricMarks(q,i),hit:false}))}}
     const photoIds=[];try{for(const photo of photoDrafts.get(id)??[])photoIds.push(await PhotoStore.put(photo.blob))}catch(error){alert(`手写照片保存失败：${error.message}`);return}
-    const record={qid:id,day:todayKey(),at:new Date().toISOString(),answer,score,earned,maxScore:marksFor(q),details,reference:q.answer,source:q.source,session:activeMode,gradingMode,photoIds,...(grade?{gradingVersion:3,length:grade.length,lengthTarget:grade.lengthTarget,lengthCap:grade.lengthCap,rawEarned:grade.rawEarned}:{}),...(activeMode==='exam'?{paper:paperKey()}:{}),...(choice?{selectedIndex}:{})};
-    for(const photo of photoDrafts.get(id)??[])URL.revokeObjectURL(photo.url);photoDrafts.delete(id);drafts.delete(id);
+    const timing=finishTimer(id,activeMode);activeTimerQuestion=null;activeTimerMode=null;
+    const record={qid:id,day:todayKey(),at:new Date().toISOString(),answer,score,earned,maxScore:marksFor(q),details,reference:q.answer,source:q.source,session:activeMode,gradingMode,photoIds,...timing,...(grade?{gradingVersion:4,length:grade.length,lengthTarget:grade.lengthTarget,lengthCap:grade.lengthCap,rawEarned:grade.rawEarned,holistic:true}:{}),...(activeMode==='exam'?{paper:paperKey()}:{}),...(choice?{selectedIndex}:{})};
+    for(const photo of photoDrafts.get(id)??[])URL.revokeObjectURL(photo.url);photoDrafts.delete(id);drafts.delete(id);saveDrafts();
     records.push(record);saveRecords();showFeedback(q,record);renderToday();renderExam();renderBank();$('#feedback').scrollIntoView({behavior:'smooth',block:'start'});
   };
   if(previous)showFeedback(q,previous);
@@ -211,15 +261,16 @@ function regradeLegacyRecords(){
 function showFeedback(q,r){
   const choice=q.type==='选择题',pending=r.score===null,missing=r.details.filter(x=>!x.hit).map(x=>x.label);
   const partial=choice||pending?[]:r.details.filter(x=>x.status==='partial');
-  const summary=pending?'手写照片已保存。对照完整答案和得分点，自行勾选写到的内容。':choice?(r.score?'回答正确。继续保持。':'回答错误。看完解析，再试一次。'):r.score>=85?'核心要点较完整，检查事实准确性和论证。':'当前答案还不足以支撑高分，先补内容再练表达。';
-  const advice=pending?'照片作答暂不识别文字。请逐点核对手写内容；还可以对照下方范文检查是否写明解释、例子和结论。':choice?(r.score?'记住正确选项所对应的概念，并想想其余选项为什么不符。':`正确答案是 ${escapeHtml(q.options[q.correctIndex])}。${escapeHtml(q.explanation)}`):`${missing.length?`优先补上 ${escapeHtml(missing.slice(0,3).join('、'))}。`:''}${partial.length?`再展开 ${escapeHtml(partial.slice(0,2).map(x=>x.label).join('、'))}。`:''}${r.lengthCap<marksFor(q)?`当前约 ${r.length} 字，建议写到约 ${r.lengthTarget} 字；简短作答的估分会封顶。`:''}下面给出可直接借鉴的补写句，请用自己的话重写。`;
-  const teacherNotes=!choice&&!pending&&r.gradingMode==='automatic'?`<div class="feedback-block teacher-notes"><h3>逐点评语 <small>按文字证据保守估分</small></h3><p>先看原回答里有没有明确论述，再核对得分点。系统无法可靠判断隐含意思、事实错误或论证质量；这不是正式阅卷分数。</p><ol>${r.details.map(x=>`<li class="${x.status|| (x.hit?'full':'miss')}"><strong>${escapeHtml(x.label)} · ${x.earned??(x.hit?x.marks:0)}/${x.marks} 分</strong><span>${escapeHtml(x.reason|| (x.hit?'检测到关键词，请自行核对表述是否正确':'未检测到对应表述'))}${x.evidence?`；你的原句：“${escapeHtml(x.evidence.slice(0,90))}”`:''}</span></li>`).join('')}</ol>${r.rawEarned>r.earned?`<p>内容分 ${r.rawEarned} 分，因展开字数不足，当前估分上限为 ${r.lengthCap} 分。</p>`:''}${Number.isFinite(r.previousEarned)?`<p>旧规则曾估 ${r.previousEarned} 分；已按更严格规则重算。</p>`:''}</div>`:'';
-  const answerPanel=choice?`<div class="feedback-block reference"><h3>完整答案与解析</h3><p>${escapeHtml(q.answer)}</p><span>来源：${sourceMarkup(q)}</span></div>`:`<div class="framework"><strong>动笔顺序</strong><p>${answerFramework(q)}</p></div><div class="answer-compare"><div class="feedback-block reference model-answer"><h3>参考范文 <small>按自然段阅读，也可照结构仿写</small></h3>${referenceParagraphs(q)}<span>备考示范，非官方标准答案 · 依据：${sourceMarkup(q)}</span></div><div class="feedback-block memory-points"><h3>背诵提纲与模拟分值</h3><ol>${q.points.map(([label],i)=>`<li>${escapeHtml(label)} <b>${rubricMarks(q,i)} 分</b></li>`).join('')}</ol></div></div>`;
-  const scoredPoints=pending?`<div class="self-check"><strong>逐点自检</strong><p>对照照片，勾选你确实写出的要点；没有写到的留空。</p>${q.points.map(([label],i)=>`<label><input type="checkbox" data-self-point="${i}"><span>${escapeHtml(label)}</span><b>${rubricMarks(q,i)} 分</b></label>`).join('')}<button type="button" class="primary" id="saveSelfScore">保存自评分</button></div>`:choice?'':`<div class="points">${r.details.map((x,i)=>`<div class="point ${x.status==='full'?'hit':x.status==='partial'?'partial':'miss'}"><span>${x.status==='full'?'✓':x.status==='partial'?'△':'＋'}</span>${escapeHtml(x.label)} <b>${x.earned??(x.hit?rubricMarks(q,i):0)}/${rubricMarks(q,i)} 分</b></div>`).join('')}</div>`;
-  $('#feedback').innerHTML=`<div class="feedback"><div class="feedback-head"><div><span>${pending?'手写作答 · 待自评':choice?'单选题结果':r.gradingMode==='self-reviewed'?'手写自评分':'文字估分'}</span><strong>${pending?'—':awarded(r,q)}<small> / ${marksFor(q)} 分</small></strong><em>${pending?'照片已存入本机':choice?'客观题判分':r.gradingMode==='self-reviewed'?'本人逐点自评':'仅供练习参考'}</em></div><p>${summary}</p></div>${photoMarkup(r)}${scoredPoints}${teacherNotes}<div class="feedback-block revision-panel"><h3>${choice?'题目解析':pending?'如何核对':'这次具体怎么改'}</h3><p>${advice}</p>${revisionSuggestions(q,r)}</div>${answerPanel}<div class="memory"><strong>记忆钩子</strong><p>${escapeHtml(q.tip)}</p></div><div class="after-answer"><button class="quiet" id="retryBtn">遮住答案，再答一次</button>${studyNav()}</div></div>`;
+  const summary=pending?'手写照片已保存。请对照参考答案自评。':choice?(r.score?'回答正确。继续保持。':'回答错误。看完解析，再试一次。'):r.holistic?'系统按整段相关性与展开程度给出宽松估分；同义表达可以再由你调整。':r.score>=85?'核心要点较完整，检查事实准确性和论证。':'当前答案还不足以支撑高分，先补内容再练表达。';
+  const advice=pending?'照片作答暂不识别文字。请结合参考答案判断论述是否合理，再填写自评分。':choice?(r.score?'记住正确选项所对应的概念，并想想其余选项为什么不符。':`正确答案是 ${escapeHtml(q.options[q.correctIndex])}。${escapeHtml(q.explanation)}`):r.holistic?'先检查有没有直接回应题目，再看解释、例子和结论是否连贯。若你用了不同但合理的说法，可在下方修正估分；系统无法真正理解全部语义。':`${missing.length?`优先补上 ${escapeHtml(missing.slice(0,3).join('、'))}。`:''}${partial.length?`再展开 ${escapeHtml(partial.slice(0,2).map(x=>x.label).join('、'))}。`:''}${r.lengthCap<marksFor(q)?`当前约 ${r.length} 字，建议写到约 ${r.lengthTarget} 字；简短作答的估分会封顶。`:''}下面给出可直接借鉴的补写句，请用自己的话重写。`;
+  const teacherNotes=!choice&&!pending&&r.gradingMode==='automatic'&&!r.holistic?`<div class="feedback-block teacher-notes"><h3>逐点评语 <small>旧评分记录</small></h3><ol>${r.details.map(x=>`<li class="${x.status|| (x.hit?'full':'miss')}"><strong>${escapeHtml(x.label)} · ${x.earned??(x.hit?x.marks:0)}/${x.marks} 分</strong><span>${escapeHtml(x.reason||'请对照原书核实')}</span></li>`).join('')}</ol></div>`:'';
+  const answerPanel=choice?`<div class="feedback-block reference"><h3>完整答案与解析</h3><p>${escapeHtml(q.answer)}</p><span>来源：${sourceMarkup(q)}</span></div>`:`<div class="framework"><strong>动笔顺序</strong><p>${answerFramework(q)}</p></div><div class="answer-compare"><div class="feedback-block reference model-answer"><h3>参考范文 <small>按自然段阅读，也可照结构仿写</small></h3>${referenceParagraphs(q)}<span>备考示范，非官方标准答案 · 依据：${sourceMarkup(q)}</span></div><div class="feedback-block memory-points"><h3>${r.holistic||pending?'参考答题线索':'背诵提纲与模拟分值'}</h3><ol>${q.points.map(([label],i)=>`<li>${escapeHtml(label)} ${r.holistic||pending?'':`<b>${rubricMarks(q,i)} 分</b>`}</li>`).join('')}</ol></div></div>`;
+  const scoredPoints=pending?'':choice?'':r.holistic?'':`<div class="points">${r.details.map((x,i)=>`<div class="point ${x.status==='full'?'hit':x.status==='partial'?'partial':'miss'}"><span>${x.status==='full'?'✓':x.status==='partial'?'△':'＋'}</span>${escapeHtml(x.label)} <b>${x.earned??(x.hit?rubricMarks(q,i):0)}/${rubricMarks(q,i)} 分</b></div>`).join('')}</div>`;
+  const correction=!choice?`<div class="score-correction"><label for="manualScore">${pending?'对照范文填写自评分':'意思相近但估分不合适？调整这一题的分数'}</label><div><input id="manualScore" type="number" min="0" max="${marksFor(q)}" step="0.5" value="${pending?'':awarded(r,q)}" placeholder="0—${marksFor(q)}"><button type="button" class="quiet" id="saveManualScore">保存分数</button></div><small>仅修改这一条记录；综合预估会随之更新。</small></div>`:'';
+  $('#feedback').innerHTML=`<div class="feedback"><div class="feedback-head"><div><span>${pending?'手写作答 · 待自评':choice?'单选题结果':r.gradingMode==='self-reviewed'?'手写自评分':'文字估分'}</span><strong>${pending?'—':awarded(r,q)}<small> / ${marksFor(q)} 分</small></strong><em>${pending?'照片已存入本机':choice?'客观题判分':r.gradingMode==='self-reviewed'?'本人自评':'仅供练习参考'}</em>${Number.isFinite(r.durationMs)?`<em>本题用时 ${formatDuration(r.durationMs)}</em>`:''}</div><p>${summary}</p></div>${photoMarkup(r)}${scoredPoints}${teacherNotes}<div class="feedback-block revision-panel"><h3>${choice?'题目解析':pending?'如何核对':'这次具体怎么改'}</h3><p>${advice}</p>${r.holistic?'':revisionSuggestions(q,r)}</div>${correction}${answerPanel}<div class="memory"><strong>记忆钩子</strong><p>${escapeHtml(q.tip)}</p></div><div class="after-answer"><button class="quiet" id="retryBtn">遮住答案，再答一次</button>${studyNav()}</div></div>`;
   loadPhotos($('#feedback'));
-  if(pending)$('#saveSelfScore').onclick=()=>{const selected=new Set([...$('#feedback').querySelectorAll('[data-self-point]:checked')].map(input=>Number(input.dataset.selfPoint)));r.details=q.points.map(([label],i)=>({label,marks:rubricMarks(q,i),hit:selected.has(i)}));r.earned=r.details.reduce((n,x)=>n+(x.hit?x.marks:0),0);r.score=Math.round(r.earned/marksFor(q)*100);r.gradingMode='self-reviewed';saveRecords();showFeedback(q,r);renderToday();renderExam();renderHistory();renderBank()};
-  $('#retryBtn').onclick=()=>{$('#feedback').innerHTML='';if(choice){document.querySelectorAll('input[name="choice"]').forEach(x=>x.checked=false);drafts.delete(q.id)}else{$('#answerInput').value='';$('#answerInput').dispatchEvent(new Event('input'));$('#answerInput').focus()}};
+  if(!choice)$('#saveManualScore').onclick=()=>{const value=Number($('#manualScore').value);if($('#manualScore').value.trim()===''||!Number.isFinite(value)||value<0||value>marksFor(q)){alert(`请输入 0—${marksFor(q)} 分`);return}r.earned=value;r.score=Math.round(value/marksFor(q)*100);r.gradingMode='self-reviewed';r.holistic=true;saveRecords();showFeedback(q,r);renderToday();renderExam();renderHistory();renderBank()};
+  $('#retryBtn').onclick=()=>{$('#feedback').innerHTML='';startTimer(q.id,activeMode);activeTimerQuestion=q.id;activeTimerMode=activeMode;if(choice){document.querySelectorAll('input[name="choice"]').forEach(x=>x.checked=false);drafts.delete(q.id);saveDrafts()}else{$('#answerInput').value='';$('#answerInput').dispatchEvent(new Event('input'));$('#answerInput').focus()}};
   bindStudyNav();
 }
 function renderHistory(){
@@ -227,10 +278,12 @@ function renderHistory(){
   const sorted=records.filter(r=>{const q=questionById(r.qid);return q&&[r.day,r.answer,r.reference,q.title,q.type].join(' ').toLowerCase().includes(term)}).reverse();
   const graded=records.filter(r=>Number.isFinite(r.score));
   const avg=graded.length?Math.round(graded.reduce((n,r)=>n+r.score,0)/graded.length):null,days=new Set(records.map(r=>r.day)).size;
+  const estimate=comprehensiveEstimate(),labels={'选择题':'选择','名词解释':'名词','简答':'简答','论述':'论述'},weights={'选择题':20,'名词解释':30,'简答':50,'论述':50};
+  $('#comprehensivePanel').innerHTML=`<div class="comprehensive"><div class="comprehensive-main"><span>平时练习综合预估 · 按 150 分卷面配比</span><strong>${estimate.score===null?'待补齐题型':estimate.score+' / 150'}</strong><p>${estimate.score===null?'四类题型至少各完成 1 道，才显示综合预估。':'根据每类题目最近最多 30 道不同题的得分加权；练得越多，参考价值越高。'} 已纳入 ${estimate.count} 道不同题。文字自动估分只识别近似表达，史实与论证质量仍需自己核对。</p></div><div class="comprehensive-types">${Object.entries(weights).map(([type,weight])=>`<div><span>${labels[type]} · 卷面 ${weight} 分</span><strong>${estimate.samples[type].length} 道</strong></div>`).join('')}</div></div>`;
   $('#historyStats').innerHTML=`<div><span>累计作答</span><strong>${records.length}</strong></div><div><span>练习天数</span><strong>${days}</strong></div><div><span>平均得分</span><strong>${avg===null?'—':avg+'%'}</strong></div>`;
   if(!sorted.length){$('#historyList').innerHTML='<div class="empty">没有找到作答记录。</div>';return}
   const chart=sorted.filter(r=>Number.isFinite(r.score)).slice(0,20).reverse();
-  $('#historyList').innerHTML=`${chart.length?`<div class="chart-card"><h3>最近 ${chart.length} 次得分（百分比）</h3><div class="chart">${chart.map(r=>`<div class="chart-col" title="${escapeHtml(formatTime(r.at))} · ${r.score}%"><span>${r.score}</span><i style="height:${Math.max(5,r.score)}%" class="${r.score<70?'low':''}"></i></div>`).join('')}</div></div>`:''}<div class="history-items">${sorted.map(r=>{const q=questionById(r.qid);return `<details class="history-item"><summary><div><span>${escapeHtml(formatTime(r.at))} · ${escapeHtml(q.type)}${r.session==='exam'?' · 150分模拟':''}</span><strong>${escapeHtml(q.title)}</strong></div><b>${r.score===null?'待自评':`${awarded(r,q)} / ${marksFor(q)} 分`}</b></summary><div class="history-detail"><div><h4>你的回答</h4><p>${escapeHtml(r.answer)}</p>${photoMarkup(r)}</div><div><h4>完整参考答案</h4><p>${escapeHtml(q.answer)}</p></div><div><h4>${q.type==='选择题'?'解析':'得分点'}</h4>${q.type==='选择题'?`<p>${escapeHtml(q.explanation)}</p>`:`<div class="points">${q.points.map(([label],i)=>`<span class="point ${r.details?.[i]?.hit?'hit':'miss'}">${r.details?.[i]?.hit?'✓':'＋'} ${escapeHtml(label)} · ${r.details?.[i]?.earned??(r.details?.[i]?.hit?rubricMarks(q,i):0)}/${rubricMarks(q,i)} 分</span>`).join('')}</div>`}</div><button class="quiet" data-review="${q.id}" data-record="${records.indexOf(r)}">查看详细批改</button><small>资料依据：${sourceMarkup(q)}</small></div></details>`}).join('')}</div>`;
+  $('#historyList').innerHTML=`${chart.length?`<div class="chart-card"><h3>最近 ${chart.length} 次得分（百分比）</h3><div class="chart">${chart.map(r=>`<div class="chart-col" title="${escapeHtml(formatTime(r.at))} · ${r.score}%"><span>${r.score}</span><i style="height:${Math.max(5,r.score)}%" class="${r.score<70?'low':''}"></i></div>`).join('')}</div></div>`:''}<div class="history-items">${sorted.map(r=>{const q=questionById(r.qid);return `<details class="history-item"><summary><div><span>${escapeHtml(formatTime(r.at))} · ${escapeHtml(q.type)}${r.session==='exam'?' · 150分模拟':''}${Number.isFinite(r.durationMs)?` · 用时 ${formatDuration(r.durationMs)}`:''}</span><strong>${escapeHtml(q.title)}</strong></div><b>${r.score===null?'待自评':`${awarded(r,q)} / ${marksFor(q)} 分`}</b></summary><div class="history-detail"><div><h4>你的回答</h4><p>${escapeHtml(r.answer)}</p>${photoMarkup(r)}</div><div><h4>完整参考答案</h4><p>${escapeHtml(q.answer)}</p></div><div><h4>${q.type==='选择题'?'解析':'核对提纲'}</h4>${q.type==='选择题'?`<p>${escapeHtml(q.explanation)}</p>`:`<p>${escapeHtml(q.points.map(([label])=>label).join('、'))}</p>`}</div><button class="quiet" data-review="${q.id}" data-record="${records.indexOf(r)}">查看详细批改</button><small>资料依据：${sourceMarkup(q)}</small></div></details>`}).join('')}</div>`;
   $('#historyList').querySelectorAll('.history-item').forEach(item=>item.addEventListener('toggle',()=>{if(item.open)loadPhotos(item)}));
   $('#historyList').querySelectorAll('[data-review]').forEach(button=>button.onclick=()=>{const q=questionById(Number(button.dataset.review)),r=records[Number(button.dataset.record)];openQuestion(q.id);showFeedback(q,r)});
 }
@@ -240,14 +293,15 @@ document.querySelectorAll('.nav').forEach(n=>n.onclick=()=>showView(n.dataset.vi
 $('#bankSearch').oninput=renderBank;$('#historySearch').oninput=renderHistory;
 $('#exportBtn').onclick=async()=>{try{const photos=await PhotoStore.exportPhotos(records.flatMap(photoIdsOf));const blob=new Blob([JSON.stringify({exportedAt:new Date().toISOString(),records,photos})],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`337-练习与手写照片-${todayKey()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}catch(error){alert(`导出失败：${error.message}`)}};
 $('#importBtn').onclick=()=>$('#importFile').click();
-$('#importFile').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;try{const parsed=JSON.parse(await file.text());if(!Array.isArray(parsed.records))throw Error('格式不正确');const incoming=parsed.records.filter(r=>Number.isInteger(r.qid)&&questionById(r.qid)&&typeof r.answer==='string'&&typeof r.at==='string'&&typeof r.day==='string'&&(Number.isFinite(r.score)||r.score===null)&&Array.isArray(r.details));if(!incoming.length)throw Error('没有可导入的作答记录');await PhotoStore.importPhotos(parsed.photos??[]);const known=new Set(records.map(r=>`${r.qid}|${r.at}|${r.answer}`));let added=0;for(const r of incoming){const key=`${r.qid}|${r.at}|${r.answer}`;if(!known.has(key)){records.push(r);known.add(key);added++}}records.sort((a,b)=>a.at.localeCompare(b.at));regradeLegacyRecords();saveRecords();renderToday();renderExam();renderHistory();renderBank();alert(`导入完成，新增 ${added} 条作答记录。`)}catch(error){alert(`导入失败：${error.message}`)}event.target.value=''};
+$('#importFile').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;try{const parsed=JSON.parse(await file.text());if(!Array.isArray(parsed.records))throw Error('格式不正确');const incoming=parsed.records.filter(r=>Number.isInteger(r.qid)&&questionById(r.qid)&&typeof r.answer==='string'&&typeof r.at==='string'&&typeof r.day==='string'&&(Number.isFinite(r.score)||r.score===null)&&Array.isArray(r.details));if(!incoming.length)throw Error('没有可导入的作答记录');await PhotoStore.importPhotos(parsed.photos??[]);const known=new Set(records.map(r=>`${r.qid}|${r.at}|${r.answer}`));let added=0;for(const r of incoming){const key=`${r.qid}|${r.at}|${r.answer}`;if(!known.has(key)){records.push(r);known.add(key);added++}}records.sort((a,b)=>a.at.localeCompare(b.at));saveRecords();renderToday();renderExam();renderHistory();renderBank();alert(`导入完成，新增 ${added} 条作答记录。`)}catch(error){alert(`导入失败：${error.message}`)}event.target.value=''};
 $('#clearBtn').onclick=async()=>{if(confirm('确定清空当前浏览器中的全部练习记录及手写照片？建议先导出备份。')){try{await PhotoStore.clear();records=[];saveRecords();renderHistory();renderToday();renderExam();renderBank()}catch(error){alert(`清空失败：${error.message}`)}}};
 $('#todayDate').textContent=new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'long',day:'numeric',weekday:'long'});
-regradeLegacyRecords();
 renderToday();
 renderExam();
 let displayedDay=todayKey();
 function refreshDay(){const day=todayKey();if(day===displayedDay||$('#answerDialog').open)return;displayedDay=day;todayStatus='未答';$('#todayDate').textContent=new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'long',day:'numeric',weekday:'long'});renderToday();renderExam();if(!$('#historyView').hidden)renderHistory()}
 setInterval(refreshDay,60000);
-document.addEventListener('visibilitychange',refreshDay);
-$('#answerDialog').addEventListener('close',refreshDay);
+setInterval(()=>{if(activeTimerQuestion!==null&&$('#answerDialog').open){const timer=$('#questionTimer');if(timer)timer.textContent=`答题计时 ${formatDuration(elapsedTimer(activeTimerQuestion,activeTimerMode))} · 关闭或切走页面会暂停`}},1000);
+document.addEventListener('visibilitychange',()=>{if(activeTimerQuestion!==null){if(document.hidden)pauseTimer(activeTimerQuestion,activeTimerMode);else if($('#answerDialog').open)startTimer(activeTimerQuestion,activeTimerMode)}refreshDay()});
+$('#answerDialog').addEventListener('close',()=>{if(activeTimerQuestion!==null){pauseTimer(activeTimerQuestion,activeTimerMode);activeTimerQuestion=null;activeTimerMode=null}refreshDay()});
+window.addEventListener?.('pagehide',()=>{if(activeTimerQuestion!==null)pauseTimer(activeTimerQuestion,activeTimerMode)});
