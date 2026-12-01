@@ -219,9 +219,9 @@ function renderExam(){
 }
 function renderBank(){
   const term=$('#bankSearch').value.trim().toLowerCase();
-  const found=BANK.filter(q=>(bankFilter==='全部'||q.type===bankFilter)&&(bankArea==='全部'||q.area===bankArea)&&[q.title,q.area,q.source].join(' ').toLowerCase().includes(term));
+  const found=BANK.filter(q=>(bankFilter==='全部'||bankFilter==='本次补充'&&q.id>=10000||q.type===bankFilter)&&(bankArea==='全部'||q.area===bankArea)&&[q.title,q.area,q.source].join(' ').toLowerCase().includes(term));
   $('#bankCount').textContent=`共 ${BANK.length} 题 · 当前显示 ${found.length} 题`;
-  $('#bankFilters').innerHTML=filterButtons(bankFilter,'data-bank-type');
+  $('#bankFilters').innerHTML=filterButtons(bankFilter,'data-bank-type')+`<button class="filter ${bankFilter==='本次补充'?'selected':''}" data-bank-type="本次补充">本次补充 · ${BANK.filter(q=>q.id>=10000).length}</button>`;
   $('#areaFilters').innerHTML=areas.map(a=>`<button class="filter ${bankArea===a?'selected':''}" data-area="${a}">${a}${a==='全部'?'':` · ${BANK.filter(q=>q.area===a).length}`}</button>`).join('');
   $('#bankList').innerHTML=found.length?found.map((q,i)=>questionCard(q,i,'bank')).join(''):'<div class="empty">没有找到匹配的题目。</div>';
   $('#bankFilters').querySelectorAll('button').forEach(b=>b.onclick=()=>{bankFilter=b.dataset.bankType;renderBank()});bindQuestionButtons($('#bankList'),found.map(q=>q.id),'bank');
