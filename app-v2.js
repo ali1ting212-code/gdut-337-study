@@ -28,8 +28,16 @@ const hash=value=>{let h=2166136261;for(const c of String(value)){h=Math.imul(h^
 function latest(id,day=todayKey()){return records.filter(r=>r.qid===id&&r.day===day).at(-1)}
 function latestEver(id){return records.filter(r=>r.qid===id).at(-1)}
 function examLatest(id){return records.filter(r=>r.qid===id&&r.session==='exam'&&r.paper===paperKey()).at(-1)}
+// 固定轮转使同一组题在轮完之前不会重现；不依赖某台设备的作答记录。
+function rotatingPool(pool,day,count,salt){
+  if(!pool.length)return [];
+  const ordered=[...pool].sort((a,b)=>hash(`rotation:${salt}:${a.id}`)-hash(`rotation:${salt}:${b.id}`)||a.id-b.id);
+  const dayNumber=Math.floor(Date.parse(`${day}T00:00:00Z`)/86400000);
+  const start=(dayNumber*count)%ordered.length;
+  return Array.from({length:Math.min(count,ordered.length)},(_,i)=>ordered[(start+i)%ordered.length]);
+}
 function examQuestions(){
-  const key=`study337.exam.v2.${todayKey()}`;
+  const key=`study337.exam.v3.${todayKey()}`;
   let planned;try{planned=JSON.parse(localStorage.getItem(key)||'null')}catch{}
   if(Array.isArray(planned)&&planned.length===23){const saved=planned.map(questionById).filter(Boolean);if(saved.length===23)return saved}
   const mix={
@@ -39,31 +47,33 @@ function examQuestions(){
     '论述':{'设计史':1,'交互设计':1}
   },selected=[];
   for(const [type,areasMix] of Object.entries(mix)){
-    const pool=BANK.filter(q=>q.type===type).sort((a,b)=>hash(todayKey()+'exam'+a.id)-hash(todayKey()+'exam'+b.id));
-    for(const [area,count] of Object.entries(areasMix))selected.push(...pool.filter(q=>q.area===area).slice(0,count));
+    for(const [area,count] of Object.entries(areasMix))selected.push(...rotatingPool(BANK.filter(q=>q.type===type&&q.area===area),todayKey(),count,`exam:${type}:${area}`));
   }
   localStorage.setItem(key,JSON.stringify(selected.map(q=>q.id)));
   return selected;
 }
 function dailyQuestions(){
-  const day=todayKey(),key=`study337.plan.v3.${day}`;
+  const day=todayKey(),key=`study337.plan.v4.${day}`;
   let planned;try{planned=JSON.parse(localStorage.getItem(key)||'null')}catch{}
   if(Array.isArray(planned)&&planned.length===20){const saved=planned.map(questionById).filter(Boolean);if(saved.length===20)return saved}
   const quotas={'选择题':8,'名词解释':4,'简答':5,'论述':2,'案例应用':1};
   const interaction={'选择题':3,'名词解释':1,'简答':2,'论述':1,'案例应用':0};
-  const previous=new Map();for(const r of records){const old=previous.get(r.qid);if(!old||old.at<r.at)previous.set(r.qid,r)}
   const yesterday=previousDay(day);
-  let previousPlan=[];for(const oldKey of [`study337.plan.v3.${yesterday}`,`study337.plan.v2.${yesterday}`]){try{const ids=JSON.parse(localStorage.getItem(oldKey)||'null');if(Array.isArray(ids)&&ids.length===20){previousPlan=ids;break}}catch{}}
-  const yesterdayIds=new Set(previousPlan),selected=[];
+  const yesterdayIds=new Set();
+  for(const version of ['v4','v3','v2']){try{const ids=JSON.parse(localStorage.getItem(`study337.plan.${version}.${yesterday}`)||'null');if(Array.isArray(ids))for(const id of ids)yesterdayIds.add(id)}catch{}}
+  const selected=[];
   for(const [type,count] of Object.entries(quotas)){
-    const pool=BANK.filter(q=>q.type===type&&!yesterdayIds.has(q.id));
-    pool.sort((a,b)=>{
-      const ra=previous.get(a.id),rb=previous.get(b.id);
-      const wa=ra&&Number.isFinite(ra.score)&&ra.score<70?-100:0,wb=rb&&Number.isFinite(rb.score)&&rb.score<70?-100:0;
-      return wa-wb||hash(day+a.id)-hash(day+b.id);
-    });
-    const inter=pool.filter(q=>q.area==='交互设计'),other=pool.filter(q=>q.area!=='交互设计'),n=interaction[type];
-    selected.push(...inter.slice(0,n),...other.slice(0,count-n));
+    const n=interaction[type];
+    for(const [group,groupCount] of [['交互设计',n],['其他',count-n]]){
+      if(!groupCount)continue;
+      const pool=BANK.filter(q=>q.type===type&&(group==='交互设计'?q.area==='交互设计':q.area!=='交互设计'));
+      const scheduled=rotatingPool(pool,day,groupCount,`daily:${type}:${group}`);
+      const used=new Set(selected.map(q=>q.id));
+      for(const candidate of scheduled){
+        const replacement=yesterdayIds.has(candidate.id)?rotatingPool(pool,day,pool.length,`daily:${type}:${group}`).find(q=>!yesterdayIds.has(q.id)&&!used.has(q.id)):candidate;
+        if(replacement){selected.push(replacement);used.add(replacement.id)}
+      }
+    }
   }
   localStorage.setItem(key,JSON.stringify(selected.map(q=>q.id)));
   return selected;
