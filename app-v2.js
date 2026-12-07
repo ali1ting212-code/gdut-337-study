@@ -50,11 +50,60 @@ function rotatingPool(pool,day,count,salt){
   const start=(dayNumber*count)%ordered.length;
   return Array.from({length:Math.min(count,ordered.length)},(_,i)=>ordered[(start+i)%ordered.length]);
 }
+// 只读取已有计划和作答记录；旧计划、草稿、历史记录及存储键均不改动。
+function recentUsage(day,otherPlan){
+  const usage=new Map(),seen=new Set();
+  const add=(ids,age)=>{if(!Array.isArray(ids))return;for(const id of ids){const item=usage.get(id)||{uses:0,lastAge:Infinity};item.uses++;item.lastAge=Math.min(item.lastAge,age);usage.set(id,item)}};
+  let cursor=day;
+  for(let age=0;age<=45;age++,cursor=previousDay(cursor)){
+    for(const version of ['v4','v3','v2']){
+      const key=`study337.plan.${version}.${cursor}`;
+      if(age===0&&otherPlan!=='plan'||seen.has(`plan:${cursor}`))continue;
+      try{const ids=JSON.parse(localStorage.getItem(key)||'null');if(Array.isArray(ids)){add(ids,age);seen.add(`plan:${cursor}`)}}catch{}
+    }
+    for(const version of ['v3','v2']){
+      const key=`study337.exam.${version}.${cursor}`;
+      if(age===0&&otherPlan!=='exam'||seen.has(`exam:${cursor}`))continue;
+      try{const ids=JSON.parse(localStorage.getItem(key)||'null');if(Array.isArray(ids)){add(ids,age);seen.add(`exam:${cursor}`)}}catch{}
+    }
+  }
+  for(const record of records){
+    if(!record?.qid||!record.day||record.day>day)continue;
+    const age=Math.floor((Date.parse(`${day}T00:00:00Z`)-Date.parse(`${record.day}T00:00:00Z`))/86400000);
+    if(age>=0&&age<=45&&(!seen.has(`record:${record.qid}:${record.day}`))){add([record.qid],age);seen.add(`record:${record.qid}:${record.day}`)}
+  }
+  return usage;
+}
+const topicRules=[
+  [/包豪斯/,'包豪斯'],[/水晶宫/,'水晶宫'],[/芝加哥学派|沙利文/,'芝加哥学派'],[/工艺美术运动|莫里斯|拉斯金/,'工艺美术运动'],[/新艺术运动/,'新艺术运动'],[/德意志制造联盟|科隆论战/,'德意志制造联盟'],[/乌尔姆|博朗|拉姆斯/,'乌尔姆博朗'],[/功能主义|形式追随功能/,'功能主义'],[/流线型|有计划废止/,'美国商业设计'],[/斯堪的纳维亚|北欧设计/,'北欧设计'],[/人物模型/,'人物模型'],[/目标导向设计/,'目标导向设计'],[/心理模型|呈现模型|实现模型/,'三种模型'],[/中级用户|扭转界面/,'中级用户'],[/非模态反馈/,'非模态反馈'],[/产品姿态|独占姿态|暂时姿态|后台姿态/,'产品姿态'],[/直接操作/,'直接操作'],[/习惯用法|隐喻范式/,'界面范式'],[/目标系统/,'目标系统'],[/设计事理学|实事求是|造物|造事/,'设计事理学'],[/物生|产品—商品—用品—废品|生命周期/,'物的生命周期'],[/绿色设计|可持续设计|3R原则/,'可持续设计'],[/模块化设计/,'模块化设计']
+];
+const topicOf=q=>q.topic||topicRules.find(([pattern])=>pattern.test(q.title))?.[1]||q.title.replace(/^(解释|简述|下列关于|以下关于|在|何谓|什么是)[“”\s]*/,'').slice(0,16);
+function freshQuestions(pool,day,count,salt,usage,selected){
+  if(!pool.length)return [];
+  if(!usage.size)return rotatingPool(pool,day,count,salt).filter(q=>!selected.some(item=>item.id===q.id));
+  const ordered=[...pool].sort((a,b)=>hash(`rotation:${salt}:${a.id}`)-hash(`rotation:${salt}:${b.id}`)||a.id-b.id);
+  const dayNumber=Math.floor(Date.parse(`${day}T00:00:00Z`)/86400000),start=(dayNumber*count)%ordered.length;
+  const order=ordered.slice(start).concat(ordered.slice(0,start)),position=new Map(order.map((q,i)=>[q.id,i]));
+  const recentTopics=new Set([...usage].filter(([,item])=>item.lastAge<=3).map(([id])=>questionById(id)).filter(Boolean).map(topicOf));
+  const chosen=[];
+  while(chosen.length<count&&chosen.length<pool.length){
+    const usedIds=new Set([...selected,...chosen].map(q=>q.id));
+    const usedTopics=new Set([...selected,...chosen].map(topicOf));
+    const candidate=order.filter(q=>!usedIds.has(q.id)).sort((a,b)=>{
+      const aa=usage.get(a.id)||{uses:0,lastAge:Infinity},bb=usage.get(b.id)||{uses:0,lastAge:Infinity};
+      return aa.uses-bb.uses||Number(usedTopics.has(topicOf(a)))-Number(usedTopics.has(topicOf(b)))||Number(recentTopics.has(topicOf(a)))-Number(recentTopics.has(topicOf(b)))||bb.lastAge-aa.lastAge||position.get(a.id)-position.get(b.id)
+    })[0];
+    if(!candidate)break;
+    chosen.push(candidate);
+  }
+  return chosen;
+}
 function examQuestions(){
   const key=`study337.exam.v3.${todayKey()}`;
   let planned;try{planned=JSON.parse(localStorage.getItem(key)||'null')}catch{}
   if(Array.isArray(planned)&&planned.length===23){const saved=planned.map(questionById).filter(Boolean);if(saved.length===23)return saved}
   for(const version of ['v2']){try{const old=JSON.parse(localStorage.getItem(`study337.exam.${version}.${todayKey()}`)||'null');if(Array.isArray(old)&&old.length===23){const saved=old.map(questionById).filter(Boolean);if(saved.length===23){localStorage.setItem(key,JSON.stringify(old));return saved}}}catch{}}
+  const usage=recentUsage(todayKey(),'plan');
   const mix={
     '选择题':{'设计史':5,'交互设计':3,'设计方法':1,'产品设计':1},
     '名词解释':{'设计史':3,'交互设计':2,'设计方法':1},
@@ -62,7 +111,7 @@ function examQuestions(){
     '论述':{'设计史':1,'交互设计':1}
   },selected=[];
   for(const [type,areasMix] of Object.entries(mix)){
-    for(const [area,count] of Object.entries(areasMix))selected.push(...rotatingPool(BANK.filter(q=>q.type===type&&q.area===area),todayKey(),count,`exam:${type}:${area}`));
+    for(const [area,count] of Object.entries(areasMix))selected.push(...freshQuestions(BANK.filter(q=>q.type===type&&q.area===area),todayKey(),count,`exam:${type}:${area}`,usage,selected));
   }
   localStorage.setItem(key,JSON.stringify(selected.map(q=>q.id)));
   return selected;
@@ -77,18 +126,14 @@ function dailyQuestions(){
   const yesterday=previousDay(day);
   const yesterdayIds=new Set();
   for(const version of ['v4','v3','v2']){try{const ids=JSON.parse(localStorage.getItem(`study337.plan.${version}.${yesterday}`)||'null');if(Array.isArray(ids))for(const id of ids)yesterdayIds.add(id)}catch{}}
-  const selected=[];
+  const selected=[],usage=recentUsage(day,'exam');
   for(const [type,count] of Object.entries(quotas)){
     const n=interaction[type];
     for(const [group,groupCount] of [['交互设计',n],['其他',count-n]]){
       if(!groupCount)continue;
       const pool=BANK.filter(q=>q.type===type&&(group==='交互设计'?q.area==='交互设计':q.area!=='交互设计'));
-      const scheduled=rotatingPool(pool,day,groupCount,`daily:${type}:${group}`);
-      const used=new Set(selected.map(q=>q.id));
-      for(const candidate of scheduled){
-        const replacement=yesterdayIds.has(candidate.id)?rotatingPool(pool,day,pool.length,`daily:${type}:${group}`).find(q=>!yesterdayIds.has(q.id)&&!used.has(q.id)):candidate;
-        if(replacement){selected.push(replacement);used.add(replacement.id)}
-      }
+      for(const id of yesterdayIds){if(!usage.has(id))usage.set(id,{uses:1,lastAge:1})}
+      selected.push(...freshQuestions(pool,day,groupCount,`daily:${type}:${group}`,usage,selected));
     }
   }
   localStorage.setItem(key,JSON.stringify(selected.map(q=>q.id)));
