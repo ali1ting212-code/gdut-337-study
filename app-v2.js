@@ -111,7 +111,7 @@ function examQuestions(){
     '论述':{'设计史':1,'交互设计':1}
   },selected=[];
   for(const [type,areasMix] of Object.entries(mix)){
-    for(const [area,count] of Object.entries(areasMix))selected.push(...freshQuestions(BANK.filter(q=>q.type===type&&q.area===area),todayKey(),count,`exam:${type}:${area}`,usage,selected));
+    for(const [area,count] of Object.entries(areasMix))selected.push(...freshQuestions(BANK.filter(q=>q.type===type&&q.area===area&&q.scheduleEligible!==false),todayKey(),count,`exam:${type}:${area}`,usage,selected));
   }
   localStorage.setItem(key,JSON.stringify(selected.map(q=>q.id)));
   return selected;
@@ -131,7 +131,7 @@ function dailyQuestions(){
     const n=interaction[type];
     for(const [group,groupCount] of [['交互设计',n],['其他',count-n]]){
       if(!groupCount)continue;
-      const pool=BANK.filter(q=>q.type===type&&(group==='交互设计'?q.area==='交互设计':q.area!=='交互设计'));
+      const pool=BANK.filter(q=>q.type===type&&q.scheduleEligible!==false&&(group==='交互设计'?q.area==='交互设计':q.area!=='交互设计'));
       for(const id of yesterdayIds){if(!usage.has(id))usage.set(id,{uses:1,lastAge:1})}
       selected.push(...freshQuestions(pool,day,groupCount,`daily:${type}:${group}`,usage,selected));
     }
